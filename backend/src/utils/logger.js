@@ -32,7 +32,10 @@ if (process.env.NODE_ENV === 'production' && process.env.CLOUDWATCH_LOG_GROUP) {
         jsonMessage: true,
       })
     );
-  } catch (_) {}
+  } catch {
+    // Si el transporte de CloudWatch no se puede inicializar, la app sigue
+    // registrando en consola (PM2 lo envía a /var/log/pm2 y de ahí a CloudWatch).
+  }
 }
 
 module.exports = logger;

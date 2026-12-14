@@ -31,7 +31,7 @@ Internet
 │  └──────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────┘
          │
-    CloudWatch + SNS + CloudTrail
+    CloudWatch + SNS
 ```
 
 ## Stack Tecnológico
@@ -45,7 +45,7 @@ Internet
 | Proceso manager | PM2 (cluster mode) |
 | IaC | AWS CloudFormation (5 stacks modulares) |
 | CI/CD | GitHub Actions |
-| Monitoreo | CloudWatch Alarms + SNS + CloudTrail |
+| Monitoreo | CloudWatch Alarms + SNS |
 
 ## Prerrequisitos
 
@@ -66,10 +66,9 @@ cp cloudformation/parameters/dev.json cloudformation/parameters/my-dev.json
 Editar `my-dev.json` con tus valores:
 - `GitHubRepoUrl` → URL de tu repositorio
 - `BastionKeyName` → Nombre del key pair en AWS (usualmente `vockey` en sandbox)
-- `DBPassword` → Contraseña fuerte para RDS
-- `JwtSecret` → String aleatorio >= 32 caracteres
-- `JwtRefreshSecret` → Otro string aleatorio >= 32 caracteres
 - `NotificationEmail` → Tu email para alertas SNS
+
+Los secretos (contraseña de RDS, llaves JWT, contraseña inicial del admin) no van en este archivo: `master-deploy.sh` los crea en SSM Parameter Store como `SecureString` con `scripts/init-secrets.sh`.
 
 ### 2. Desplegar infraestructura (1 comando)
 
@@ -83,7 +82,7 @@ El script despliega en orden:
 2. `security.yaml` → Security Groups, IAM Role
 3. `database.yaml` → RDS PostgreSQL
 4. `compute.yaml` → Launch Template, ASG, ALB, Bastion
-5. `monitoring.yaml` → CloudWatch Alarms, SNS, CloudTrail
+5. `monitoring.yaml` → CloudWatch Alarms, SNS, log groups
 
 **Tiempo estimado:** 15-25 minutos (RDS toma ~10 min)
 
@@ -104,9 +103,10 @@ El script imprime la URL del ALB al finalizar:
 Application URL: http://ecommerce-dev-alb-XXXXXXXX.us-east-1.elb.amazonaws.com
 ```
 
-**Credenciales admin por defecto:**
-- Email: `admin@ecommerce.com`
-- Password: `Admin123!`
+**Usuario admin:** `admin@ecommerce.com`. La contraseña inicial es aleatoria y está en SSM:
+```bash
+aws ssm get-parameter --name /ecommerce/dev/app/admin-password --with-decryption --query Parameter.Value --output text
+```
 
 ### 5. Confirmar suscripción SNS
 
@@ -141,7 +141,7 @@ Revisa tu email y confirma la suscripción de SNS para recibir alertas.
 │   ├── security.yaml          # Security Groups, IAM
 │   ├── database.yaml          # RDS PostgreSQL
 │   ├── compute.yaml           # ALB, ASG, EC2, Bastion
-│   ├── monitoring.yaml        # CloudWatch, SNS, CloudTrail
+│   ├── monitoring.yaml        # CloudWatch, SNS, log groups
 │   └── parameters/dev.json
 ├── scripts/
 │   ├── master-deploy.sh       # deploy orquestado

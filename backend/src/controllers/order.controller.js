@@ -1,62 +1,90 @@
-const { Cart, CartItem, Product, Order, OrderItem } = require('../models');
+const { sequelize, Cart, CartItem, Product, Order, OrderItem } = require('../models');
 const { success, created, notFound, badRequest } = require('../utils/responseHelper');
 const logger = require('../utils/logger');
 
+// Pago simulado: el proyecto no integra una pasarela real.
 const simulatePayment = () => {
   return { success: true, transaction_id: `TXN-${Date.now()}`, status: 'paid' };
 };
 
+// Error de negocio que aborta la transacción y se responde como 400.
+class CheckoutError extends Error {}
+
 const checkout = async (req, res, next) => {
   try {
-    const { shipping_address, payment } = req.body;
+    const { shipping_address } = req.body;
 
-    const cart = await Cart.findOne({
-      where: { user_id: req.user.id },
-      include: [{
-        model: CartItem,
-        as: 'items',
+    // Toda la compra ocurre en una sola transacción: si cualquier paso falla,
+    // no queda una orden sin descontar stock ni un carrito vaciado a medias.
+    const { order, paymentResult, total } = await sequelize.transaction(async (transaction) => {
+      // 1. Bloquea el carrito del usuario (SELECT ... FOR UPDATE). Un doble envío
+      //    espera aquí hasta que el primero termine y luego encuentra el carrito vacío,
+      //    en lugar de crear una segunda orden con los mismos ítems.
+      const cart = await Cart.findOne({
+        where: { user_id: req.user.id },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      // Los ítems se leen después de tener el bloqueo, para ver el estado ya confirmado.
+      const items = cart ? await CartItem.findAll({
+        where: { cart_id: cart.id },
         include: [{ model: Product, as: 'product' }],
-      }],
-    });
+        transaction,
+      }) : [];
 
-    if (!cart || !cart.items.length) {
-      return badRequest(res, 'Cart is empty');
-    }
-
-    for (const item of cart.items) {
-      if (item.product.stock < item.quantity) {
-        return badRequest(res, `Insufficient stock for ${item.product.name}`);
+      if (!items.length) {
+        throw new CheckoutError('Cart is empty');
       }
-    }
 
-    const total = cart.items.reduce((sum, item) => {
-      return sum + parseFloat(item.product.price) * item.quantity;
-    }, 0);
+      // 2. Bloquea las filas de los productos hasta el commit, así dos compras
+      //    simultáneas no pueden vender el mismo stock. El orden fijo por id hace
+      //    que todas las transacciones tomen los bloqueos en la misma secuencia
+      //    y evita deadlocks entre carritos con los mismos productos.
+      const products = await Product.findAll({
+        where: { id: items.map((item) => item.product_id) },
+        order: [['id', 'ASC']],
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      const productsById = new Map(products.map((p) => [p.id, p]));
 
-    const paymentResult = simulatePayment();
+      for (const item of items) {
+        const product = productsById.get(item.product_id);
+        if (!product || product.stock < item.quantity) {
+          throw new CheckoutError(`Insufficient stock for ${item.product.name}`);
+        }
+      }
 
-    const order = await Order.create({
-      user_id: req.user.id,
-      total_amount: total.toFixed(2),
-      status: 'processing',
-      payment_status: paymentResult.status,
-      shipping_address,
+      const orderTotal = items.reduce((sum, item) => {
+        return sum + parseFloat(productsById.get(item.product_id).price) * item.quantity;
+      }, 0);
+
+      const payment = simulatePayment();
+
+      const newOrder = await Order.create({
+        user_id: req.user.id,
+        total_amount: orderTotal.toFixed(2),
+        status: 'processing',
+        payment_status: payment.status,
+        shipping_address,
+      }, { transaction });
+
+      await OrderItem.bulkCreate(items.map((item) => ({
+        order_id: newOrder.id,
+        product_id: item.product_id,
+        quantity: item.quantity,
+        unit_price: productsById.get(item.product_id).price,
+      })), { transaction });
+
+      for (const item of items) {
+        await productsById.get(item.product_id).decrement('stock', { by: item.quantity, transaction });
+      }
+
+      await CartItem.destroy({ where: { cart_id: cart.id }, transaction });
+
+      return { order: newOrder, paymentResult: payment, total: orderTotal };
     });
-
-    const orderItemsData = cart.items.map((item) => ({
-      order_id: order.id,
-      product_id: item.product_id,
-      quantity: item.quantity,
-      unit_price: item.product.price,
-    }));
-
-    await OrderItem.bulkCreate(orderItemsData);
-
-    for (const item of cart.items) {
-      await item.product.update({ stock: item.product.stock - item.quantity });
-    }
-
-    await CartItem.destroy({ where: { cart_id: cart.id } });
 
     const fullOrder = await Order.findByPk(order.id, {
       include: [{ model: OrderItem, as: 'items', include: [{ model: Product, as: 'product', attributes: ['id', 'name', 'image_url'] }] }],
@@ -69,6 +97,7 @@ const checkout = async (req, res, next) => {
       transaction_id: paymentResult.transaction_id,
     }, 'Order placed successfully');
   } catch (err) {
+    if (err instanceof CheckoutError) return badRequest(res, err.message);
     next(err);
   }
 };

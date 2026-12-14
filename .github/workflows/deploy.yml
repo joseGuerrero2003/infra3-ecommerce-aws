@@ -9,6 +9,8 @@ jobs:
   validate:
     name: Validate & Test
     uses: ./.github/workflows/validate.yml
+    # Sin esto, el workflow llamado no recibe los secretos y omite la validación con AWS.
+    secrets: inherit
 
   deploy:
     name: Deploy to AWS
@@ -34,6 +36,10 @@ jobs:
             aws cloudformation validate-template --template-body "file://$t" > /dev/null
           done
 
+      # Solo se actualiza el stack de cómputo (código de la app y Launch Template).
+      # Red, seguridad, base de datos y monitoreo se crean una vez con
+      # scripts/master-deploy.sh. Los secretos no pasan por aquí: las instancias
+      # los leen de SSM Parameter Store (SecureString) al arrancar.
       - name: Deploy compute stack
         run: |
           aws cloudformation deploy \
@@ -45,10 +51,7 @@ jobs:
               GitHubRepoUrl=${{ github.server_url }}/${{ github.repository }}.git \
               GitHubBranch=main \
               DBUsername=${{ secrets.DB_USERNAME }} \
-              DBPassword=${{ secrets.DB_PASSWORD }} \
               DBName=ecommerce \
-              JwtSecret=${{ secrets.JWT_SECRET }} \
-              JwtRefreshSecret=${{ secrets.JWT_REFRESH_SECRET }} \
               InstanceProfileName=${{ secrets.INSTANCE_PROFILE_NAME }} \
             --no-fail-on-empty-changeset
 

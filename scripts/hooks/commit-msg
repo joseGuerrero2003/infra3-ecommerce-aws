@@ -1,0 +1,4 @@
+#!/bin/bash
+# Hook de Git: rechaza mensajes de commit con firmas automáticas de herramientas de IA.
+# Instalación: ln -sf ../../scripts/hooks/commit-msg .git/hooks/commit-msg
+exec "$(git rev-parse --show-toplevel)/scripts/check-authorship.sh" --message-file "$1"

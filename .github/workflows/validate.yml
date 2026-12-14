@@ -10,7 +10,7 @@ on:
 
 jobs:
   test-backend:
-    name: Backend Tests
+    name: Backend Lint & Tests
     runs-on: ubuntu-latest
 
     services:
@@ -42,6 +42,11 @@ jobs:
         working-directory: backend
         run: npm ci
 
+      - name: Lint
+        working-directory: backend
+        run: npm run lint
+
+      # Valores solo para el contenedor efímero de pruebas; no son credenciales reales.
       - name: Run tests
         working-directory: backend
         env:
@@ -60,6 +65,10 @@ jobs:
   validate-cloudformation:
     name: Validate CloudFormation
     runs-on: ubuntu-latest
+    env:
+      # Un paso no puede leer en su propio "if" las variables que define en su "env",
+      # así que la disponibilidad de credenciales se calcula a nivel de job.
+      HAS_AWS_CREDENTIALS: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -67,26 +76,35 @@ jobs:
       - name: Install cfn-lint
         run: pip install cfn-lint
 
+      # Falla el job ante errores o advertencias de cfn-lint.
       - name: Lint CloudFormation templates
-        run: |
-          cfn-lint cloudformation/network.yaml
-          cfn-lint cloudformation/security.yaml
-          cfn-lint cloudformation/database.yaml
-          cfn-lint cloudformation/compute.yaml
-          cfn-lint cloudformation/monitoring.yaml
-        continue-on-error: true
+        run: cfn-lint cloudformation/*.yaml
 
-      - name: Validate templates with AWS (dry-run)
-        if: env.AWS_ACCESS_KEY_ID != ''
+      - name: Validate templates with AWS
+        if: env.HAS_AWS_CREDENTIALS == 'true'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
-          AWS_DEFAULT_REGION: us-east-1
+          AWS_DEFAULT_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
         run: |
-          for f in cloudformation/network.yaml cloudformation/security.yaml \
-                   cloudformation/database.yaml cloudformation/compute.yaml \
-                   cloudformation/monitoring.yaml; do
+          for f in cloudformation/*.yaml; do
             echo "Validating: $f"
-            aws cloudformation validate-template --template-body file://$f
+            aws cloudformation validate-template --template-body "file://$f" > /dev/null
           done
+
+  repository-hygiene:
+    name: Repository hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Shell scripts (shellcheck)
+        run: shellcheck -S warning scripts/*.sh
+
+      - name: Authorship metadata
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: ./scripts/check-authorship.sh "$BASE_SHA"

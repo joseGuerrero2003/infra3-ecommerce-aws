@@ -1,6 +1,6 @@
 const { Op } = require('sequelize');
 const { Product } = require('../models');
-const { success, created, notFound, error } = require('../utils/responseHelper');
+const { success, created, notFound } = require('../utils/responseHelper');
 
 const list = async (req, res, next) => {
   try {

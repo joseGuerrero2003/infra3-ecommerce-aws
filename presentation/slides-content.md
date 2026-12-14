@@ -19,7 +19,7 @@
 ```
 Internet → ALB (público) → EC2 Auto Scaling (privado) → RDS PostgreSQL (privado)
                 ↓
-           CloudWatch + SNS + CloudTrail
+           CloudWatch + SNS
 ```
 
 **Componentes clave:**
@@ -40,7 +40,7 @@ Internet → ALB (público) → EC2 Auto Scaling (privado) → RDS PostgreSQL (p
 | security.yaml | Security Groups, IAM Role/Profile | Seguridad |
 | database.yaml | RDS Subnet Group, RDS Instance, SSM Params | Persistencia |
 | compute.yaml | Launch Template, ASG, ALB, TG, Bastion | Cómputo |
-| monitoring.yaml | CloudWatch, SNS, CloudTrail | Observabilidad |
+| monitoring.yaml | CloudWatch, SNS, log groups | Observabilidad |
 
 **Beneficios:**
 - Deploy reproducible en 1 comando
@@ -73,7 +73,7 @@ Internet → ALB (público) → EC2 Auto Scaling (privado) → RDS PostgreSQL (p
 3. **IAM:** EC2 Instance Role con solo las políticas necesarias (SSM + CloudWatch)
 4. **Aplicación:** JWT, bcrypt, Helmet, rate limiting, express-validator
 5. **SSM Session Manager:** Acceso a instancias sin SSH público expuesto
-6. **CloudTrail:** Auditoría de todas las acciones en la cuenta
+6. **Secretos:** contraseña de RDS y llaves JWT en SSM Parameter Store (SecureString)
 
 ---
 
@@ -119,7 +119,6 @@ users ──(1:N)── orders ──(1:N)── order_items ──(N:1)── p
 - CPU alta en RDS > 80% → alerta
 - Latencia ALB > 1s → alerta
 
-**CloudTrail:** Auditoría completa de acciones en la cuenta AWS
 
 **Logs:** Aplicación → CloudWatch Logs via CloudWatch Agent
 

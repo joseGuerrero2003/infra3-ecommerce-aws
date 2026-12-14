@@ -91,6 +91,13 @@ deploy_stack() {
   CURRENT=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" \
     --query 'Stacks[0].StackStatus' --output text 2>/dev/null || echo "NOT_FOUND")
   if [ "$CURRENT" = "ROLLBACK_COMPLETE" ]; then
+    # Solo se borra si el stack proviene de esta misma plantilla (misma descripción).
+    local EXPECTED_DESC CURRENT_DESC
+    EXPECTED_DESC=$(sed -n "s/^Description: '\(.*\)'$/\1/p" "$TEMPLATE")
+    CURRENT_DESC=$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$REGION" \
+      --query 'Stacks[0].Description' --output text 2>/dev/null || echo "")
+    [ "$CURRENT_DESC" = "$EXPECTED_DESC" ] \
+      || log_error "Stack $STACK_NAME en ROLLBACK_COMPLETE no proviene de $TEMPLATE (descripción: '$CURRENT_DESC'); revíselo manualmente"
     log_info "Stack $STACK_NAME is in ROLLBACK_COMPLETE, deleting before retry..."
     aws cloudformation delete-stack --stack-name "$STACK_NAME" --region "$REGION"
     aws cloudformation wait stack-delete-complete --stack-name "$STACK_NAME" --region "$REGION"
@@ -177,6 +184,14 @@ for ((i=START; i<${#STACKS_ORDER[@]}; i++)); do
   TEMPLATE="$CFN_DIR/${STACK}.yaml"
 
   [ ! -f "$TEMPLATE" ] && log_error "Template not found: $TEMPLATE"
+
+  # La contraseña de RDS y las llaves JWT viven en SSM Parameter Store (SecureString).
+  # Deben existir antes del stack de base de datos, que las resuelve por referencia dinámica.
+  if [ "$STACK" = "database" ]; then
+    log_info "Verificando secretos en SSM Parameter Store..."
+    PROJECT="$PROJECT" ENV="$ENV" REGION="$REGION" "$SCRIPT_DIR/init-secrets.sh" \
+      || log_error "No se pudieron crear los secretos en SSM"
+  fi
 
   deploy_stack "$STACK_FULL_NAME" "$TEMPLATE"
   wait_for_stack "$STACK_FULL_NAME"

@@ -89,7 +89,11 @@ pm2 restart ecommerce
 
 ### Error "password authentication failed"
 **Causa:** El password en `.env` no coincide con el de RDS.
-**Solución:** Verificar que el `DBPassword` en `parameters/dev.json` coincide con el `.env` generado por UserData.
+**Solución:** RDS y las instancias leen la contraseña del mismo parámetro SSM (`/ecommerce/dev/db/password`). Si se cambió el parámetro después de crear RDS, vuelva a desplegar el stack de base de datos para que tome el nuevo valor y luego reemplace las instancias (instance refresh) para regenerar `.env`.
+
+### La instancia no arranca: "ParameterNotFound" o "faltan secretos en SSM"
+**Causa:** No existen los parámetros `SecureString` bajo `/ecommerce/dev/`, o el rol de la instancia no puede leerlos.
+**Solución:** Ejecutar `./scripts/init-secrets.sh` y revisar `/var/log/userdata.log` (o el log group `/ecommerce/system`). En cuentas estándar el rol `ecommerce-dev-ec2-role` solo puede leer `/ecommerce/dev/*`.
 
 ### Error "relation does not exist"
 **Causa:** Las migraciones no se ejecutaron.

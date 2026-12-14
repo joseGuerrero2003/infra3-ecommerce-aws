@@ -54,6 +54,8 @@ amplify/
 # Production parameter files (may contain real secrets)
 cloudformation/parameters/prod.json
 cloudformation/parameters/staging.json
+# Archivo generado por scripts/cloudshell-bootstrap.sh con datos de la cuenta
+cloudformation/parameters/my-*.json
 
 # ============================================================
 # Logs
