@@ -145,15 +145,51 @@ log_ok "Perfil de instancia para el ASG: $INSTANCE_PROFILE_NAME"
 # ══════════════════════════════════════════════════
 # FASE 2 — Generar my-dev.json
 # ══════════════════════════════════════════════════
-log_step "Fase 2: Generar my-dev.json con valores seguros"
+log_step "Fase 2: Generar my-dev.json (sin secretos)"
 hr
 
-# Generate secure random secrets
-DB_PASS=$(python3 -c "import secrets,string; \
-  chars=string.ascii_letters+string.digits; \
-  print('Ec0mm' + ''.join(secrets.choice(chars) for _ in range(11)) + '!')")
-JWT_SECRET=$(python3 -c "import secrets; print(secrets.token_hex(32))")
-JWT_REFRESH=$(python3 -c "import secrets; print(secrets.token_hex(32))")
+# Los secretos (RDS, JWT, admin) NO se escriben en este archivo: master-deploy.sh
+# los crea como SecureString en SSM Parameter Store con scripts/init-secrets.sh.
+
+# Correo para las alarmas de CloudWatch (SNS). Obligatorio.
+NOTIFICATION_EMAIL="${NOTIFICATION_EMAIL:-}"
+[ -z "$NOTIFICATION_EMAIL" ] && log_error "Defina el correo de alarmas: export NOTIFICATION_EMAIL=tu-correo@dominio.com"
+# Mismo patrón que valida monitoring.yaml; también impide comillas que romperían el JSON
+[[ "$NOTIFICATION_EMAIL" =~ ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]] \
+  || log_error "NOTIFICATION_EMAIL no tiene formato de correo válido"
+
+# Bastion host: deshabilitado por defecto. Para habilitarlo se exige un CIDR específico:
+#   export CREATE_BASTION=true
+#   export BASTION_CIDR="$(curl -s https://checkip.amazonaws.com)/32"
+CREATE_BASTION="${CREATE_BASTION:-false}"
+case "$CREATE_BASTION" in
+  true|false) ;;
+  *) log_error "CREATE_BASTION debe ser 'true' o 'false' (valor recibido: '$CREATE_BASTION')" ;;
+esac
+if [ "$CREATE_BASTION" = "true" ]; then
+  BASTION_CIDR="${BASTION_CIDR:-}"
+  [ -z "$BASTION_CIDR" ] && log_error "Con CREATE_BASTION=true es obligatorio definir BASTION_CIDR (p. ej. <tu-ip-pública>/32)"
+  # IPv4 en notación CIDR canónica y prefijo distinto de /0 (0.0.0.0/0 abriría SSH a Internet)
+  CIDR_ERROR=$(python3 - "$BASTION_CIDR" <<'PYEOF'
+import ipaddress, sys
+try:
+    net = ipaddress.ip_network(sys.argv[1], strict=True)
+except ValueError as exc:
+    print(f"formato CIDR inválido ({exc})"); sys.exit(1)
+if net.version != 4:
+    print("solo se admite IPv4"); sys.exit(1)
+if net.prefixlen == 0:
+    print("no se permite 0.0.0.0/0: abriría SSH a todo Internet"); sys.exit(1)
+PYEOF
+  ) || log_error "BASTION_CIDR '$BASTION_CIDR' rechazado: $CIDR_ERROR"
+  ALLOWED_BASTION_CIDR="$BASTION_CIDR"
+  log_info "Bastion habilitado: SSH permitido solo desde $ALLOWED_BASTION_CIDR"
+else
+  # security.yaml siempre crea el security group del bastion; sin bastion queda sin
+  # instancias asociadas. Se le asigna un CIDR del rango de documentación (RFC 5737,
+  # no enrutable en Internet) para que no autorice ningún origen real.
+  ALLOWED_BASTION_CIDR="203.0.113.10/32"
+fi
 
 # Modo de red: NO_NAT=true para cuentas sin NAT Gateway (p. ej. el registro nuevo de AWS)
 if [ "${NO_NAT:-false}" = "true" ]; then
@@ -170,14 +206,12 @@ cat > "$PARAMS_FILE" <<JSONEOF
   { "ParameterKey": "ProjectName",           "ParameterValue": "$PROJECT" },
   { "ParameterKey": "GitHubRepoUrl",         "ParameterValue": "https://github.com/joseGuerrero2003/infra3-ecommerce-aws.git" },
   { "ParameterKey": "GitHubBranch",          "ParameterValue": "${APP_BRANCH:-main}" },
+  { "ParameterKey": "CreateBastionHost",     "ParameterValue": "$CREATE_BASTION" },
   { "ParameterKey": "BastionKeyName",        "ParameterValue": "vockey" },
-  { "ParameterKey": "AllowedBastionCIDR",    "ParameterValue": "0.0.0.0/0" },
+  { "ParameterKey": "AllowedBastionCIDR",    "ParameterValue": "$ALLOWED_BASTION_CIDR" },
   { "ParameterKey": "DBUsername",            "ParameterValue": "dbadmin" },
-  { "ParameterKey": "DBPassword",            "ParameterValue": "$DB_PASS" },
   { "ParameterKey": "DBName",                "ParameterValue": "ecommerce" },
-  { "ParameterKey": "JwtSecret",             "ParameterValue": "$JWT_SECRET" },
-  { "ParameterKey": "JwtRefreshSecret",      "ParameterValue": "$JWT_REFRESH" },
-  { "ParameterKey": "NotificationEmail",     "ParameterValue": "joseguerrero1912cali@gmail.com" },
+  { "ParameterKey": "NotificationEmail",     "ParameterValue": "$NOTIFICATION_EMAIL" },
   { "ParameterKey": "AppPort",               "ParameterValue": "3000" },
   { "ParameterKey": "NodeEnvironment",       "ParameterValue": "production" },
   { "ParameterKey": "InstanceType",          "ParameterValue": "${INSTANCE_TYPE:-t3.micro}" },
@@ -410,7 +444,7 @@ fi
 # ══════════════════════════════════════════════════
 # FASE 8 — Verificar CloudWatch y SNS
 # ══════════════════════════════════════════════════
-log_step "Fase 8: Verificar CloudWatch, SNS, CloudTrail"
+log_step "Fase 8: Verificar CloudWatch y SNS"
 hr
 
 echo -e "${BOLD}--- CloudWatch Alarms ---${NC}"
@@ -440,15 +474,6 @@ for LG in "/ecommerce/app" "/ecommerce/system"; do
   log_ok "Log group $LG: $COUNT stream(s)"
 done
 
-echo ""
-echo -e "${BOLD}--- CloudTrail ---${NC}"
-CT_ARN=$(aws cloudformation describe-stacks \
-  --stack-name "${PROJECT}-${ENV}-monitoring" \
-  --region "$REGION" \
-  --query "Stacks[0].Outputs[?OutputKey=='CloudTrailArn'].OutputValue" \
-  --output text 2>/dev/null || echo "")
-[ -n "$CT_ARN" ] && log_ok "CloudTrail activo: $CT_ARN" || log_warn "CloudTrail no encontrado"
-
 # ══════════════════════════════════════════════════
 # RESUMEN FINAL
 # ══════════════════════════════════════════════════
@@ -461,11 +486,14 @@ echo -e "  Deploy Completado"
 echo -e "==============================================${NC}"
 echo ""
 [ -n "$ALB_DNS" ] && echo -e "  ${BOLD}App URL:${NC}      http://$ALB_DNS"
-echo -e "  ${BOLD}Admin:${NC}        admin@ecommerce.com / Admin123!"
+echo -e "  ${BOLD}Admin:${NC}        admin@ecommerce.com (contraseña inicial en SSM, ver abajo)"
 echo -e "  ${BOLD}Región:${NC}       $REGION"
 echo -e "  ${BOLD}Account:${NC}      $ACCOUNT_ID"
 echo ""
 echo -e "${CYAN}Comandos útiles desde CloudShell:${NC}"
+echo ""
+echo "  # Contraseña inicial del administrador (SecureString)"
+echo "  aws ssm get-parameter --name /${PROJECT}/${ENV}/app/admin-password --with-decryption --query Parameter.Value --output text"
 echo ""
 echo "  # Healthcheck completo"
 echo "  ./scripts/healthcheck.sh http://$ALB_DNS"

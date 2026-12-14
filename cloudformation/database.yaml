@@ -12,11 +12,6 @@ Parameters:
     Type: String
     Default: dbadmin
     NoEcho: false
-  DBPassword:
-    Type: String
-    NoEcho: true
-    MinLength: 8
-    Description: RDS master password (min 8 chars)
   DBName:
     Type: String
     Default: ecommerce
@@ -30,6 +25,14 @@ Parameters:
     MinValue: 0
     MaxValue: 35
     Description: 'Días de retención de backups automáticos (el plan gratuito de AWS solo permite 1)'
+  StorageEncrypted:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      Cifrado en reposo con la llave administrada aws/rds (sin costo adicional).
+      Solo se puede definir al crear la instancia: cambiarlo en un stack existente
+      exige reemplazar la base de datos. Para un stack ya desplegado sin cifrado, pase 'false'.
 
 Resources:
   DBSubnetGroup:
@@ -56,11 +59,13 @@ Resources:
       Engine: postgres
       EngineVersion: !Ref DBEngineVersion
       MasterUsername: !Ref DBUsername
-      MasterUserPassword: !Ref DBPassword
+      # Referencia dinámica: CloudFormation lee el SecureString en el despliegue;
+      # el valor no queda en los parámetros ni en la plantilla del stack.
+      MasterUserPassword: !Sub '{{resolve:ssm-secure:/${ProjectName}/${Environment}/db/password}}'
       DBName: !Ref DBName
       AllocatedStorage: '20'
       StorageType: gp2
-      StorageEncrypted: false
+      StorageEncrypted: !Ref StorageEncrypted
       MultiAZ: false
       PubliclyAccessible: false
       DBSubnetGroupName: !Ref DBSubnetGroup

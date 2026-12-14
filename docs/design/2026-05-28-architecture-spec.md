@@ -1,4 +1,7 @@
 # E-Commerce AWS — Spec de Arquitectura
+
+> **Nota:** especificación inicial del proyecto (mayo de 2026), conservada como registro de diseño. La implementación actual difiere: no incluye CloudTrail (bloqueado en AWS Academy), el ASG mínimo es 2 instancias t3.micro y los secretos se gestionan en SSM Parameter Store con `scripts/init-secrets.sh`. Ver el [README](../../README.md).
+
 **Fecha:** 2026-05-28  
 **Proyecto:** Infra3 — Plataforma E-Commerce Escalable en AWS con IaC  
 **Curso:** Infraestructura III — ICESI  

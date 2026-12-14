@@ -111,9 +111,66 @@ Resources:
             Principal:
               Service: ec2.amazonaws.com
             Action: sts:AssumeRole
+      # CloudWatchAgentServerPolicy: publicar métricas y logs del agente.
+      # No se usa AmazonSSMManagedInstanceCore porque concede ssm:GetParameter
+      # sobre todos los parámetros de la cuenta (Resource "*"); en su lugar, las
+      # políticas de abajo dan al agente SSM lo que necesita y limitan la lectura
+      # de parámetros al prefijo del proyecto.
       ManagedPolicyArns:
-        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
         - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+      Policies:
+        - PolicyName: ssm-agent-core
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Registro de la instancia, Run Command y State Manager
+              - Effect: Allow
+                Action:
+                  - ssm:UpdateInstanceInformation
+                  - ssm:ListInstanceAssociations
+                  - ssm:DescribeAssociation
+                  - ssm:ListAssociations
+                  - ssm:UpdateAssociationStatus
+                  - ssm:UpdateInstanceAssociationStatus
+                  - ssm:GetDocument
+                  - ssm:DescribeDocument
+                  - ssm:GetManifest
+                  - ssm:GetDeployablePatchSnapshotForInstance
+                  - ssm:PutInventory
+                  - ssm:PutComplianceItems
+                  - ssm:PutConfigurePackageResult
+                Resource: '*'
+              # Canal de Session Manager
+              - Effect: Allow
+                Action:
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                Resource: '*'
+              # Canal de mensajes de Run Command
+              - Effect: Allow
+                Action:
+                  - ec2messages:AcknowledgeMessage
+                  - ec2messages:DeleteMessage
+                  - ec2messages:FailMessage
+                  - ec2messages:GetEndpoint
+                  - ec2messages:GetMessages
+                  - ec2messages:SendReply
+                Resource: '*'
+        - PolicyName: read-app-parameters
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Endpoint de RDS y secretos SecureString del proyecto. Los SecureString
+              # usan la llave administrada aws/ssm, cuya política de llave ya permite
+              # descifrar a través de SSM a los principales de la cuenta, así que no
+              # se necesita kms:Decrypt explícito.
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:GetParameters
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectName}/${Environment}/*'
       Tags:
         - Key: Project
           Value: !Ref ProjectName

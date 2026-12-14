@@ -58,10 +58,18 @@ Editar los valores requeridos en `my-dev.json`:
 |---|---|
 | `GitHubRepoUrl` | `https://github.com/YOUR_USER/infra3-ecommerce.git` |
 | `BastionKeyName` | `vockey` (o nombre de tu key pair) |
-| `DBPassword` | Mínimo 8 chars, ej: `MyP@ss123!` |
-| `JwtSecret` | String random ≥ 32 chars |
-| `JwtRefreshSecret` | Otro string random ≥ 32 chars |
 | `NotificationEmail` | Tu email |
+
+Los secretos **no** van en este archivo. `master-deploy.sh` ejecuta `scripts/init-secrets.sh` antes del stack de base de datos y crea, si no existen, estos parámetros `SecureString` en SSM Parameter Store con valores aleatorios:
+
+| Parámetro SSM | Uso |
+|---|---|
+| `/ecommerce/dev/db/password` | Contraseña maestra de RDS |
+| `/ecommerce/dev/app/jwt-secret` | Firma de access tokens |
+| `/ecommerce/dev/app/jwt-refresh-secret` | Firma de refresh tokens |
+| `/ecommerce/dev/app/admin-password` | Contraseña inicial del admin |
+
+Para fijar un valor propio, expórtelo antes del primer despliegue (`DB_PASSWORD`, `JWT_SECRET`, `JWT_REFRESH_SECRET`, `ADMIN_PASSWORD`). Si el parámetro ya existe, se conserva.
 
 ### 5. Instalar jq (si no está instalado)
 
@@ -232,6 +240,49 @@ Configurar en GitHub → Settings → Secrets:
 | `GITHUB_REPO_URL` | URL del repo |
 | `BASTION_KEY_NAME` | Nombre del key pair |
 | `DB_USERNAME` | Usuario RDS |
-| `DB_PASSWORD` | Password RDS |
-| `JWT_SECRET` | JWT secret |
-| `JWT_REFRESH_SECRET` | JWT refresh secret |
+| `INSTANCE_PROFILE_NAME` | Perfil de instancia del ASG (`ecommerce-dev-ec2-profile` o `LabInstanceProfile`) |
+
+Variable de repositorio opcional: `AWS_REGION` (por defecto `us-east-1`).
+
+La contraseña de RDS y las llaves JWT ya no son secretos de GitHub: las instancias las leen de SSM Parameter Store.
+
+## Validación después del despliegue
+
+Los cambios de seguridad (secretos en SSM, rol IAM acotado, RDS cifrado) están probados localmente, pero su comportamiento en AWS se confirma así después de desplegar:
+
+```bash
+export REGION=us-east-1   # la región donde desplegó
+
+# 1. Los 4 secretos existen y son SecureString (sin mostrar sus valores)
+aws ssm get-parameters-by-path --path /ecommerce/dev --recursive --region "$REGION" \
+  --query 'Parameters[].[Name,Type]' --output table
+
+# 2. El Launch Template no contiene secretos
+LT=$(aws ec2 describe-launch-templates --launch-template-names ecommerce-dev-lt \
+  --region "$REGION" --query 'LaunchTemplates[0].LaunchTemplateId' --output text)
+aws ec2 describe-launch-template-versions --launch-template-id "$LT" --versions '$Latest' \
+  --region "$REGION" --query 'LaunchTemplateVersions[0].LaunchTemplateData.UserData' --output text \
+  | base64 -d | grep -E 'DB_PASSWORD=|JWT_SECRET='
+# Esperado: solo líneas con $DB_PASSWORD / $JWT_SECRET (variables), nunca valores
+
+# 3. RDS cifrado
+aws rds describe-db-instances --db-instance-identifier ecommerce-dev-db --region "$REGION" \
+  --query 'DBInstances[0].StorageEncrypted'
+# Esperado: true
+
+# 4. Las instancias arrancaron leyendo SSM y la app responde
+./scripts/healthcheck.sh http://<ALB-DNS-NAME>
+aws logs tail /ecommerce/system --since 1h --region "$REGION" | grep -E "Secretos leídos|ERROR"
+# Esperado: "Secretos leídos desde SSM Parameter Store" y ningún ERROR
+
+# 5. Session Manager funciona con el rol acotado (cuentas estándar)
+INSTANCE_ID=$(aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names ecommerce-dev-asg \
+  --region "$REGION" --query 'AutoScalingGroups[0].Instances[0].InstanceId' --output text)
+aws ssm start-session --target "$INSTANCE_ID" --region "$REGION"
+
+# 6. El rol no puede leer parámetros fuera del proyecto (dentro de la sesión SSM)
+aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --region "$REGION"
+# Esperado: AccessDeniedException
+```
+
+Al terminar, elimine los recursos con `./scripts/destroy.sh` para no generar costos.

@@ -1,7 +1,7 @@
 require('./setup');
 const request = require('supertest');
 const createApp = require('../src/config/app');
-const { sequelize, User, Product, Cart } = require('../src/models');
+const { sequelize, User } = require('../src/models');
 
 const app = createApp();
 
@@ -9,7 +9,7 @@ let adminToken;
 
 beforeAll(async () => {
   await sequelize.sync({ force: true });
-  const res = await request(app).post('/api/auth/register').send({
+  await request(app).post('/api/auth/register').send({
     username: 'admintest', email: 'admin@test.com', password: 'Password1',
   });
   await User.update({ role: 'admin' }, { where: { email: 'admin@test.com' } });

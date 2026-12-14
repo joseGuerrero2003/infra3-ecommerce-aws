@@ -58,12 +58,9 @@ Editar `cloudformation/parameters/my-dev.json` con estos valores:
 |---|---|---|
 | `GitHubRepoUrl` | URL del repo | `https://github.com/TU_USER/infra3-ecommerce.git` |
 | `BastionKeyName` | `vockey` | `vockey` |
-| `DBPassword` | >= 8 chars, alfanumérico | `MyPass123!` |
-| `JwtSecret` | >= 32 chars aleatorio | `abcdef1234567890abcdef1234567890ab` |
-| `JwtRefreshSecret` | >= 32 chars diferente | `xyz0987654321xyz0987654321xyz0987` |
 | `NotificationEmail` | Tu email | `tu@email.com` |
 
-Los demás valores pueden dejarse con sus defaults.
+Los demás valores pueden dejarse con sus defaults. La contraseña de RDS, las llaves JWT y la contraseña del admin no se editan aquí: `master-deploy.sh` las crea en SSM Parameter Store (`SecureString`) con `scripts/init-secrets.sh`.
 
 ---
 
@@ -157,7 +154,7 @@ Results: 4 passed, 0 failed
 1. Abrir: `http://ecommerce-dev-alb-XXXXXXXX.us-east-1.elb.amazonaws.com`
 2. Verificar catálogo de 20 productos cargado
 3. Crear cuenta nueva: Register → usar email/password válidos
-4. Login con admin: `admin@ecommerce.com` / `Admin123!`
+4. Login con admin: `admin@ecommerce.com` y la contraseña de `aws ssm get-parameter --name /ecommerce/dev/app/admin-password --with-decryption --query Parameter.Value --output text`
 5. Acceder a admin panel: `/pages/admin.html`
 6. Agregar producto al carrito → ir a cart → hacer checkout
 
@@ -239,7 +236,6 @@ aws elbv2 describe-target-health \
 - [ ] Admin login → panel de admin accesible
 - [ ] CloudWatch → log groups `/ecommerce/app` y `/ecommerce/system` con datos
 - [ ] SNS → email confirmado, alarmas visibles en CloudWatch console
-- [ ] CloudTrail → trail activo en us-east-1
 
 ---
 

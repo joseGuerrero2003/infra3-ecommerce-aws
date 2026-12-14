@@ -17,7 +17,7 @@ const authenticate = async (req, res, next) => {
     if (!user) return unauthorized(res, 'User not found');
     req.user = user;
     next();
-  } catch (err) {
+  } catch {
     return unauthorized(res, 'Invalid or expired token');
   }
 };

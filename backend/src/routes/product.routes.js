@@ -1,5 +1,5 @@
 const router = require('express').Router();
-const { body, query, param } = require('express-validator');
+const { body, param } = require('express-validator');
 const { authenticate, requireAdmin } = require('../middleware/auth.middleware');
 const { validate } = require('../middleware/validate.middleware');
 const ctrl = require('../controllers/product.controller');

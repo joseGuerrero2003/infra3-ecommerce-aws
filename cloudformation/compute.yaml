@@ -24,20 +24,13 @@ Parameters:
   DBUsername:
     Type: String
     Default: dbadmin
-  DBPassword:
-    Type: String
-    NoEcho: true
   DBName:
     Type: String
     Default: ecommerce
-  JwtSecret:
-    Type: String
-    NoEcho: true
-    MinLength: 32
-  JwtRefreshSecret:
-    Type: String
-    NoEcho: true
-    MinLength: 32
+  # Los secretos (contraseña de RDS, llaves JWT, contraseña del admin) NO son
+  # parámetros de este stack: viven en SSM Parameter Store como SecureString
+  # bajo /<ProjectName>/<Environment>/ (ver scripts/init-secrets.sh) y la
+  # instancia los lee al arrancar. Así no quedan en el Launch Template.
   AppPort:
     Type: Number
     Default: 3000
@@ -181,6 +174,23 @@ Resources:
                 --name "/${ProjectName}/${Environment}/db/endpoint" \
                 --query "Parameter.Value" --output text --region ${AWS::Region} 2>/dev/null || echo "localhost")
 
+              # Secretos desde SSM Parameter Store (SecureString). Los valores nunca
+              # se imprimen: este log se envía a CloudWatch Logs.
+              get_secret() {
+                aws ssm get-parameter --name "/${ProjectName}/${Environment}/$1" \
+                  --with-decryption --query "Parameter.Value" --output text \
+                  --region ${AWS::Region}
+              }
+              DB_PASSWORD=$(get_secret db/password)
+              JWT_SECRET=$(get_secret app/jwt-secret)
+              JWT_REFRESH_SECRET=$(get_secret app/jwt-refresh-secret)
+              if [ -z "$DB_PASSWORD" ] || [ -z "$JWT_SECRET" ] || [ -z "$JWT_REFRESH_SECRET" ]; then
+                echo "ERROR: faltan secretos en SSM bajo /${ProjectName}/${Environment}/. Ejecute scripts/init-secrets.sh"
+                exit 1
+              fi
+              echo "Secretos leídos desde SSM Parameter Store"
+
+              umask 077
               cat > /app/ecommerce/backend/.env << ENVEOF
               NODE_ENV=${NodeEnvironment}
               PORT=${AppPort}
@@ -188,18 +198,21 @@ Resources:
               DB_PORT=5432
               DB_NAME=${DBName}
               DB_USER=${DBUsername}
-              DB_PASSWORD=${DBPassword}
-              JWT_SECRET=${JwtSecret}
+              DB_PASSWORD=$DB_PASSWORD
+              JWT_SECRET=$JWT_SECRET
               JWT_EXPIRES_IN=15m
-              JWT_REFRESH_SECRET=${JwtRefreshSecret}
+              JWT_REFRESH_SECRET=$JWT_REFRESH_SECRET
               JWT_REFRESH_EXPIRES_IN=7d
               CORS_ORIGIN=*
               LOG_LEVEL=info
               AWS_REGION=${AWS::Region}
               CLOUDWATCH_LOG_GROUP=/ecommerce/app
               ENVEOF
+              chmod 600 /app/ecommerce/backend/.env
+              umask 022
+              unset DB_PASSWORD JWT_SECRET JWT_REFRESH_SECRET
 
-              npm ci --production
+              npm ci --omit=dev
 
               echo "Waiting for database at $DB_HOST:5432..."
               for i in $(seq 1 30); do
@@ -215,7 +228,8 @@ Resources:
               SEED_COUNT=$(node -e "require('dotenv').config(); const {Product}=require('./src/models'); Product.count().then(c=>{process.stdout.write(String(c));process.exit(0);}).catch(()=>{process.stdout.write('0');process.exit(0);})" 2>/dev/null || echo "0")
               if [ "$SEED_COUNT" = "0" ]; then
                 echo "Seeding database..."
-                npx sequelize-cli db:seed:all --env production
+                ADMIN_PASSWORD=$(get_secret app/admin-password) \
+                  npx sequelize-cli db:seed:all --env production
               else
                 echo "DB already seeded ($SEED_COUNT products), skipping."
               fi

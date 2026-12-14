@@ -71,6 +71,8 @@ run() {
   if [ "$DRY_RUN" = "true" ]; then
     echo -e "  ${YELLOW}[DRY-RUN]${NC} $*"
   else
+    # Los comandos se pasan como una sola cadena (con comillas internas), por eso eval.
+    # shellcheck disable=SC2294
     eval "$@"
   fi
 }
@@ -191,8 +193,6 @@ log_ok "GitHub user: $GH_USERNAME"
 # ============================================================
 log_step "Step 5: Security scan (pre-commit)"
 
-SECRETS_FOUND=false
-
 # Check .env files exist (should be ignored)
 if git -C "$PROJECT_ROOT" check-ignore -q backend/.env 2>/dev/null; then
   log_ok ".env is gitignored"
@@ -215,12 +215,6 @@ if git -C "$PROJECT_ROOT" status --porcelain | grep -v "^??" | xargs -I{} 2>/dev
 fi
 
 # Scan for common secret patterns in source files
-SECRET_PATTERNS=(
-  "AKIA[0-9A-Z]{16}"
-  "aws_secret_access_key\s*=\s*[A-Za-z0-9/+]{40}"
-  "password\s*=\s*['\"][^'\"]{8,}['\"]"
-)
-
 log_info "Scanning files for accidental secrets..."
 SCAN_ERRORS=0
 
@@ -238,12 +232,13 @@ for dir in backend/src backend/migrations backend/seeders cloudformation scripts
   fi
 done
 
-# Check that parameters/dev.json still has placeholder values
+# Check that parameters/dev.json holds no secrets
 if [ -f "$PROJECT_ROOT/cloudformation/parameters/dev.json" ]; then
-  if grep -q "CHANGE_ME" "$PROJECT_ROOT/cloudformation/parameters/dev.json"; then
-    log_ok "cloudformation/parameters/dev.json: contains placeholder values (expected)"
+  # Los secretos viven en SSM Parameter Store (scripts/init-secrets.sh), nunca en dev.json
+  if grep -qE '"(DBPassword|JwtSecret|JwtRefreshSecret)"' "$PROJECT_ROOT/cloudformation/parameters/dev.json"; then
+    log_warn "cloudformation/parameters/dev.json contains secret parameters — move them to SSM"
   else
-    log_warn "cloudformation/parameters/dev.json may contain real secrets — verify before commit"
+    log_ok "cloudformation/parameters/dev.json: no secret parameters"
   fi
 fi
 
@@ -309,16 +304,14 @@ Stack:
 - IaC: AWS CloudFormation (5 modular stacks)
 - Process: PM2 cluster mode
 - CI/CD: GitHub Actions
-- Monitoring: CloudWatch + SNS + CloudTrail
+- Monitoring: CloudWatch + SNS
 
 Infrastructure:
 - VPC with public/private subnets across 2 AZs
 - Application Load Balancer (internet-facing)
-- Auto Scaling Group (1-3 x t2.micro)
-- Bastion Host + SSM Session Manager
-- Single NAT Gateway (cost-optimized)
-
-Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>\""
+- Auto Scaling Group Multi-AZ (2-3 x t3.micro)
+- Optional Bastion Host + SSM Session Manager
+- Optional single NAT Gateway (cost-optimized)\""
 fi
 
 log_ok "Commit created successfully"
@@ -434,8 +427,8 @@ else
 - **Backend:** REST API with JWT auth, Sequelize ORM, bcrypt, rate limiting
 - **Frontend:** Responsive HTML/CSS/JS catalog, cart, checkout, admin panel
 - **Infrastructure as Code:** 5 CloudFormation stacks (VPC, Security, RDS, Compute, Monitoring)
-- **Auto Scaling:** 1-3 EC2 t2.micro instances behind Application Load Balancer
-- **Monitoring:** CloudWatch alarms + SNS notifications + CloudTrail audit
+- **Auto Scaling:** 2-3 EC2 t3.micro instances (Multi-AZ) behind Application Load Balancer
+- **Monitoring:** CloudWatch alarms + SNS notifications
 
 ### Deploy in one command
 
